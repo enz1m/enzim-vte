@@ -117,6 +117,14 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         while i != bytes.len() {
             match self.state {
                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
+                State::OscString | State::SosPmApcString => {
+                    i += self.advance_string_run(&bytes[i..]);
+                    if i != bytes.len() {
+                        let byte = bytes[i];
+                        self.change_state(performer, byte);
+                        i += 1;
+                    }
+                },
                 _ => {
                     // Inlining it results in worse codegen.
                     let byte = bytes[i];
@@ -152,6 +160,14 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         while i != bytes.len() && !performer.terminated() {
             match self.state {
                 State::Ground => i += self.advance_ground(performer, &bytes[i..]),
+                State::OscString | State::SosPmApcString => {
+                    i += self.advance_string_run(&bytes[i..]);
+                    if i != bytes.len() {
+                        let byte = bytes[i];
+                        self.change_state(performer, byte);
+                        i += 1;
+                    }
+                },
                 _ => {
                     // Inlining it results in worse codegen.
                     let byte = bytes[i];
@@ -162,6 +178,32 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         }
 
         i
+    }
+
+    /// enzimOS: the bytes of an OSC or SOS/PM/APC payload that change
+    /// nothing but the payload, taken in one step rather than one call each:
+    /// an OSC keeps them (anything from 0x20 up but its `;` separator), a
+    /// SOS/PM/APC string drops everything up to CAN, SUB or ESC. Returns how
+    /// many bytes were taken; the byte after them goes through
+    /// [`Self::change_state`].
+    #[inline]
+    fn advance_string_run(&mut self, bytes: &[u8]) -> usize {
+        match self.state {
+            State::OscString => {
+                let run = bytes.iter().position(|&b| b < 0x20 || b == 0x3B).unwrap_or(bytes.len());
+                #[cfg(feature = "std")]
+                self.osc_raw.extend_from_slice(&bytes[..run]);
+                #[cfg(not(feature = "std"))]
+                for &byte in &bytes[..run] {
+                    self.action_osc_put(byte);
+                }
+                run
+            },
+            State::SosPmApcString => {
+                bytes.iter().position(|&b| matches!(b, 0x18 | 0x1A | 0x1B)).unwrap_or(bytes.len())
+            },
+            _ => 0,
+        }
     }
 
     #[inline(always)]
@@ -897,6 +939,46 @@ mod tests {
         fn execute(&mut self, byte: u8) {
             self.dispatched.push(Sequence::Execute(byte));
         }
+    }
+
+    /// enzimOS: payload runs taken in one step dispatch exactly what single
+    /// bytes do, OSC parameters and string cancels included.
+    #[test]
+    fn string_runs_parse_as_single_bytes_do() {
+        let pieces: [&[u8]; 12] = [
+            b"text",
+            b"\x1b]0;title;more",
+            b"\x1b]8;id=1;https://x/y",
+            b"\x07",
+            b"\x1b\\",
+            b"\x1b_Ga=t;AAAA",
+            b"\x1bXsos",
+            b"\x1b^pm",
+            b"\x18",
+            b"\x1a",
+            b"\x01\x7f\xc3\xa9",
+            b"\x1b[1;2m",
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut input = Vec::new();
+        for _ in 0..4000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            input.extend_from_slice(pieces[(state % 12) as usize]);
+        }
+        let whole = {
+            let mut dispatcher = Dispatcher::default();
+            Parser::new().advance(&mut dispatcher, &input);
+            dispatcher.dispatched
+        };
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+        for byte in &input {
+            parser.advance(&mut dispatcher, core::slice::from_ref(byte));
+        }
+        assert!(!whole.is_empty());
+        assert_eq!(whole, dispatcher.dispatched);
     }
 
     #[test]
