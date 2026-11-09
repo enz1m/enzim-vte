@@ -1346,6 +1346,11 @@ where
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
         fn unhandled(params: &[&[u8]]) {
+            // enzimOS: the text is only for a debug log; building it for
+            // every unhandled OSC cost a fifth of the time spent on long ones.
+            if !log::log_enabled!(log::Level::Debug) {
+                return;
+            }
             let mut buf = String::new();
             for items in params {
                 buf.push('[');
