@@ -505,6 +505,14 @@ pub trait Handler {
     /// A character to be displayed.
     fn input(&mut self, _c: char) {}
 
+    /// enzimOS: a run of printable ASCII, as many [`Self::input`] calls
+    /// would take it; an implementation may write it at once.
+    fn input_ascii(&mut self, text: &str) {
+        for c in text.chars() {
+            self.input(c);
+        }
+    }
+
     /// Set cursor to position.
     fn goto(&mut self, _line: i32, _col: usize) {}
 
@@ -1293,6 +1301,14 @@ where
     }
 
     #[inline]
+    fn print_ascii(&mut self, text: &str) {
+        self.handler.input_ascii(text);
+        if let Some(c) = text.chars().next_back() {
+            self.state.preceding_char = Some(c);
+        }
+    }
+
+    #[inline]
     fn execute(&mut self, byte: u8) {
         match byte {
             C0::HT => self.handler.put_tab(1),
@@ -1561,8 +1577,23 @@ where
             ('B', []) | ('e', []) => handler.move_down(next_param_or(1) as usize),
             ('b', []) => {
                 if let Some(c) = self.state.preceding_char {
-                    for _ in 0..next_param_or(1) {
-                        handler.input(c);
+                    let count = usize::from(next_param_or(1));
+                    if c.is_ascii() && !c.is_ascii_control() && count >= 8 {
+                        // enzimOS: a repeated printable ASCII character goes
+                        // as runs, as printed text does.
+                        let run = [c as u8; 256];
+                        let mut left = count;
+                        while left > 0 {
+                            let take = left.min(run.len());
+                            handler.input_ascii(
+                                core::str::from_utf8(&run[..take]).unwrap_or_default(),
+                            );
+                            left -= take;
+                        }
+                    } else {
+                        for _ in 0..count {
+                            handler.input(c);
+                        }
                     }
                 } else {
                     debug!("tried to repeat with no preceding char");
@@ -2046,6 +2077,38 @@ mod tests {
         identity_reported: bool,
         color: Option<Rgb>,
         reset_colors: Vec<usize>,
+    }
+
+    /// Records printed text, whichever input method carries it.
+    #[derive(Default)]
+    struct TextHandler {
+        text: String,
+    }
+
+    impl Handler for TextHandler {
+        fn input(&mut self, c: char) {
+            self.text.push(c);
+        }
+    }
+
+    /// enzimOS: a repeated character (REP) prints it as many times as asked,
+    /// in runs or one at a time. Sabotage: count one run byte short; long
+    /// repeats then print too few.
+    #[test]
+    fn repeated_characters_print_their_count() {
+        for (preceding, count) in
+            [('a', 1u16), ('a', 7), ('a', 8), ('z', 300), ('\u{e9}', 40), ('~', 513)]
+        {
+            let mut handler = TextHandler::default();
+            let mut processor = Processor::<StdSyncHandler>::new();
+            let input = format!("{preceding}\x1b[{count}b.");
+            processor.advance(&mut handler, input.as_bytes());
+            let expected: String = std::iter::once(preceding)
+                .chain(std::iter::repeat(preceding).take(usize::from(count)))
+                .chain(['.'])
+                .collect();
+            assert_eq!(handler.text, expected, "{preceding} x {count}");
+        }
     }
 
     impl Handler for MockHandler {

@@ -762,11 +762,32 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     /// Handle ground dispatch of print/execute for all characters in a string.
     #[inline]
     fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
-        for c in text.chars() {
-            match c {
-                '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
-                _ => performer.print(c),
+        let bytes = text.as_bytes();
+        let mut start = 0;
+        while start < bytes.len() {
+            // A run of printable ASCII goes at once (a short one costs more
+            // so than character by character); anything else as before.
+            let run = bytes[start..]
+                .iter()
+                .position(|b| !(0x20..=0x7E).contains(b))
+                .unwrap_or(bytes.len() - start);
+            if run >= 8 {
+                performer.print_ascii(&text[start..start + run]);
+                start += run;
+                continue;
             }
+            let end = if run > 0 {
+                start + run
+            } else {
+                start + text[start..].chars().next().map_or(1, char::len_utf8)
+            };
+            for c in text[start..end].chars() {
+                match c {
+                    '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
+                    _ => performer.print(c),
+                }
+            }
+            start = end;
         }
     }
 }
@@ -803,6 +824,14 @@ enum State {
 pub trait Perform {
     /// Draw a character to the screen and update states.
     fn print(&mut self, _c: char) {}
+
+    /// enzimOS: draw a run of printable ASCII (0x20..=0x7E), as many
+    /// [`Self::print`] calls would; an implementation may write it at once.
+    fn print_ascii(&mut self, text: &str) {
+        for c in text.chars() {
+            self.print(c);
+        }
+    }
 
     /// Execute a C0 or C1 control function.
     fn execute(&mut self, _byte: u8) {}
