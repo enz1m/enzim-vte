@@ -1,19 +1,23 @@
-vte
-===
+# enzim-vte
 
-[![Build Status](https://travis-ci.org/alacritty/vte.svg?branch=master)](https://travis-ci.org/alacritty/vte)
-[![Crates.io Version](https://img.shields.io/crates/v/vte.svg)](https://crates.io/crates/vte/)
+VTE parser fork used by enzUI Terminal. Based on upstream **vte 0.15.0**, with
+upstream history, tests and licenses retained. The crate name remains `vte`.
 
-Parser for implementing virtual terminal emulators in Rust.
+The fork processes terminal string bodies and printable ASCII in runs, while
+preserving per-character defaults for existing consumers. It also avoids
+formatting disabled OSC debug messages.
 
-The parser is implemented according to [Paul Williams' ANSI parser state
-machine]. The state machine doesn't assign meaning to the parsed data and is
-thus not itself sufficient for writing a terminal emulator. Instead, it is
-expected that an implementation of the `Perform` trait which does something
-useful with the parsed data. The `Parser` handles the book keeping, and the
-`Perform` gets to simply handle actions.
+See [fork changes and provenance](FORK.md), the [upstream README](README.upstream.md),
+and the retained [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) licenses.
 
-See the [docs] for more info.
+## Build and test
 
-[Paul Williams' ANSI parser state machine]: https://vt100.net/emu/dec_ansi_parser
-[docs]: https://docs.rs/crate/vte/
+```sh
+cargo test --all-features
+cargo check --no-default-features
+```
+
+The matching Alacritty fork consumes this source at an exact Git revision.
+Cargo package names and versions remain compatible with upstream; this fork is
+not a new crates.io package. Select it by Git source and pin the chosen commit
+in application manifests and lockfiles.
