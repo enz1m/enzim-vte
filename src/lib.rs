@@ -28,6 +28,7 @@
 //! [Paul Williams' ANSI parser state machine]: https://vt100.net/emu/dec_ansi_parser
 #![deny(clippy::all, clippy::if_not_else, clippy::enum_glob_use)]
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 use core::mem::MaybeUninit;
 use core::str;
@@ -38,6 +39,7 @@ use arrayvec::ArrayVec;
 mod params;
 
 #[cfg(feature = "ansi")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ansi")))]
 pub mod ansi;
 pub use params::{Params, ParamsIter};
 
@@ -142,7 +144,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     ///
     /// Returns the number of bytes read before termination.
     ///
-    /// See [`Perform::advance`] for more details.
+    /// See [`Self::advance`] for more details.
     #[inline]
     #[must_use = "Returned value should be used to processs the remaining bytes"]
     pub fn advance_until_terminated<P: Perform>(
@@ -204,6 +206,15 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             },
             _ => 0,
         }
+    }
+
+    /// Whether the parser is currently not parsing any special sequences.
+    ///
+    /// This is `true` when the parser is not currently in any escape sequence,
+    /// nor is the parser currently in the middle of a UTF-8 sequence.
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        self.state == State::Ground && self.partial_utf8_len == 0
     }
 
     #[inline(always)]
@@ -653,7 +664,8 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 Self::ground_dispatch(performer, parsed);
                 let mut processed = plain_chars;
 
-                // If there's another character, it must be escape so process it directly.
+                // If there's another character, it must be escape so process it
+                // directly.
                 if processed < num_bytes {
                     self.state = State::Escape;
                     self.reset_params();
@@ -682,7 +694,8 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                         //
                         // While we could theoretically try to just re-parse
                         // `bytes[valid_bytes + len..plain_chars]`, it's easier
-                        // to just skip it and invalid utf8 is pretty rare anyway.
+                        // to just skip it and invalid utf8 is pretty rare
+                        // anyway.
                         valid_bytes + len
                     },
                     None => {
@@ -710,49 +723,63 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     /// Advance the parser while processing a partial utf8 codepoint.
     #[inline]
     fn advance_partial_utf8<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
-        // Try to copy up to 3 more characters, to ensure the codepoint is complete.
+        // Try to copy up to 3 more characters, to ensure the codepoint is
+        // complete.
         let old_bytes = self.partial_utf8_len;
         let to_copy = bytes.len().min(self.partial_utf8.len() - old_bytes);
         self.partial_utf8[old_bytes..old_bytes + to_copy].copy_from_slice(&bytes[..to_copy]);
         self.partial_utf8_len += to_copy;
 
+        // Helper to dispatch the first char in a string.
+        let mut dispatch_char = |s: &str| {
+            // We only take the first character since we cannot process state
+            // changes here. We know the following characters are part of
+            // `bytes`, since the previous `partial_utf8` buffer contained no
+            // complete utf8 charater.
+            let c = unsafe { s.chars().next().unwrap_unchecked() };
+
+            // UTF8 overlaps with C1 escapes, so we need to handle them here.
+            if c <= '\u{9F}' {
+                performer.execute(c as u8);
+            } else {
+                performer.print(c);
+            }
+
+            c.len_utf8()
+        };
+
         // Parse the unicode character.
         match str::from_utf8(&self.partial_utf8[..self.partial_utf8_len]) {
-            // If the entire buffer is valid, use the first character and continue parsing.
+            // If the entire buffer is valid, use the first character and
+            // continue parsing.
             Ok(parsed) => {
-                let c = unsafe { parsed.chars().next().unwrap_unchecked() };
-                performer.print(c);
-
                 self.partial_utf8_len = 0;
-                c.len_utf8() - old_bytes
+                dispatch_char(parsed) - old_bytes
             },
             Err(err) => {
                 let valid_bytes = err.valid_up_to();
-                // If we have any valid bytes, that means we partially copied another
-                // utf8 character into `partial_utf8`. Since we only care about the
-                // first character, we just ignore the rest.
+                // If we have any valid bytes, that means we partially copied
+                // another utf8 character into `partial_utf8`. Since we only
+                // care about the first character, we just ignore the rest.
                 if valid_bytes > 0 {
-                    let c = unsafe {
-                        let parsed = str::from_utf8_unchecked(&self.partial_utf8[..valid_bytes]);
-                        parsed.chars().next().unwrap_unchecked()
-                    };
-
-                    performer.print(c);
+                    let parsed =
+                        unsafe { str::from_utf8_unchecked(&self.partial_utf8[..valid_bytes]) };
 
                     self.partial_utf8_len = 0;
-                    return valid_bytes - old_bytes;
+                    return dispatch_char(parsed) - old_bytes;
                 }
 
                 match err.error_len() {
-                    // If the partial character was also invalid, emit the replacement
-                    // character.
+                    // If the partial character was also invalid, emit the
+                    // replacement character.
                     Some(invalid_len) => {
                         performer.print('�');
 
                         self.partial_utf8_len = 0;
                         invalid_len - old_bytes
                     },
-                    // If the character still isn't complete, wait for more data.
+                    // If the character still isn't complete, wait for more
+                    // data.
                     None => to_copy,
                 }
             },
@@ -1163,8 +1190,9 @@ mod tests {
     #[test]
     fn parse_csi_max_params() {
         // This will build a list of repeating '1;'s
-        // The length is MAX_PARAMS - 1 because the last semicolon is interpreted
-        // as an implicit zero, making the total number of parameters MAX_PARAMS
+        // The length is MAX_PARAMS - 1 because the last semicolon is
+        // interpreted as an implicit zero, making the total number of
+        // parameters MAX_PARAMS
         let params = "1;".repeat(params::MAX_PARAMS - 1);
         let input = format!("\x1b[{}p", &params[..]).into_bytes();
 
@@ -1187,7 +1215,8 @@ mod tests {
     fn parse_csi_params_ignore_long_params() {
         // This will build a list of repeating '1;'s
         // The length is MAX_PARAMS because the last semicolon is interpreted
-        // as an implicit zero, making the total number of parameters MAX_PARAMS + 1
+        // as an implicit zero, making the total number of parameters
+        // MAX_PARAMS + 1
         let params = "1;".repeat(params::MAX_PARAMS);
         let input = format!("\x1b[{}p", &params[..]).into_bytes();
 
@@ -1548,9 +1577,10 @@ mod tests {
 
     #[test]
     fn partial_utf8_separating_utf8() {
-        // This is different from the `partial_utf8` test since it has a multi-byte UTF8
-        // character after the partial UTF8 state, causing a partial byte to be present
-        // in the `partial_utf8` buffer after the 2-byte codepoint.
+        // This is different from the `partial_utf8` test since it has a
+        // multi-byte UTF8 character after the partial UTF8 state, causing a
+        // partial byte to be present in the `partial_utf8` buffer after the
+        // 2-byte codepoint.
 
         // "ĸ🎉"
         const INPUT: &[u8] = b"\xC4\xB8\xF0\x9F\x8E\x89";
@@ -1649,5 +1679,135 @@ mod tests {
         assert_eq!(dispatcher.dispatched.len(), 2);
         assert_eq!(dispatcher.dispatched[0], Sequence::Execute(0x18));
         assert_eq!(dispatcher.dispatched[1], Sequence::Execute(0x1A));
+    }
+
+    #[test]
+    fn test_is_idle_base() {
+        const INPUT: &[u8] = b"";
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        parser.advance(&mut dispatcher, INPUT);
+        assert!(parser.is_idle());
+    }
+
+    #[test]
+    fn test_is_idle_plain() {
+        const INPUT: &[u8] = b"hello world";
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        parser.advance(&mut dispatcher, INPUT);
+        assert!(parser.is_idle());
+    }
+
+    #[test]
+    fn test_is_idle_utf8() {
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        parser.advance(&mut dispatcher, b"h");
+        assert!(parser.is_idle());
+        parser.advance(&mut dispatcher, &"é".as_bytes()[0..1]);
+        assert!(!parser.is_idle());
+        parser.advance(&mut dispatcher, &"é".as_bytes()[1..2]);
+        assert!(parser.is_idle());
+    }
+
+    #[test]
+    fn test_is_idle_osc() {
+        const PARTS: &[(&[u8], bool)] = &[
+            (b"", true),
+            (b"\x1b]0;ti", false),
+            (b"tle", false),
+            (b"\x07", true),
+            (b"data", true),
+        ];
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        for (part, expected_is_idle) in PARTS {
+            parser.advance(&mut dispatcher, part);
+            assert_eq!(parser.is_idle(), *expected_is_idle);
+        }
+    }
+
+    #[test]
+    fn partial_utf8_split() {
+        // "źdźbło"
+        const INPUT: &[u8] = b"\xC5\xBAd\xC5\xBAb\xC5\x82o";
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+        for b in INPUT {
+            parser.advance(&mut dispatcher, &[*b]);
+        }
+
+        assert_eq!(dispatcher.dispatched.len(), 6);
+        assert_eq!(dispatcher.dispatched[0], Sequence::Print('ź'));
+        assert_eq!(dispatcher.dispatched[1], Sequence::Print('d'));
+        assert_eq!(dispatcher.dispatched[2], Sequence::Print('ź'));
+        assert_eq!(dispatcher.dispatched[3], Sequence::Print('b'));
+        assert_eq!(dispatcher.dispatched[4], Sequence::Print('ł'));
+        assert_eq!(dispatcher.dispatched[5], Sequence::Print('o'));
+    }
+
+    #[test]
+    fn partial_utf8_c1_split() {
+        const INPUT: &[u8] = b"\xC2\x8D";
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+        for b in INPUT {
+            parser.advance(&mut dispatcher, &[*b]);
+        }
+
+        assert_eq!(dispatcher.dispatched.len(), 1);
+        assert_eq!(dispatcher.dispatched[0], Sequence::Execute(b'\x8D'));
+    }
+
+    #[test]
+    fn partial_utf8_c1_sandwich() {
+        const INPUT: &[u8] = b"\xC2\x8D\xC2a";
+
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+        for b in INPUT {
+            parser.advance(&mut dispatcher, &[*b]);
+        }
+
+        assert_eq!(dispatcher.dispatched.len(), 3);
+        assert_eq!(dispatcher.dispatched[0], Sequence::Execute(b'\x8D'));
+        assert_eq!(dispatcher.dispatched[1], Sequence::Print('�'));
+        assert_eq!(dispatcher.dispatched[2], Sequence::Print('a'));
+    }
+
+    #[test]
+    fn utf8_split_across_reads_matches_whole_input() {
+        // ASCII runs long enough for `print_ascii`, multi-byte characters, a
+        // C1 control and an OSC, split at every byte boundary as PTY reads
+        // might deliver them.
+        const INPUT: &[u8] =
+            "abcdefghij\u{1F600}ź\u{85}klmnopqrstu\x1b]0;tytuł\x07\u{4E2D}vwxyz012345".as_bytes();
+
+        let parse = |chunks: &[&[u8]]| {
+            let mut dispatcher = Dispatcher::default();
+            let mut parser = Parser::new();
+            for chunk in chunks {
+                parser.advance(&mut dispatcher, chunk);
+            }
+            dispatcher.dispatched
+        };
+
+        let whole = parse(&[INPUT]);
+        for split in 1..INPUT.len() {
+            let (head, tail) = INPUT.split_at(split);
+            assert_eq!(parse(&[head, tail]), whole, "split at byte {split}");
+        }
+        let bytes: Vec<&[u8]> = INPUT.chunks(1).collect();
+        assert_eq!(parse(&bytes), whole);
     }
 }

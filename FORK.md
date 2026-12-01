@@ -4,6 +4,8 @@
 - Base: `3b3da71c34cc1256c7e20981cf03f8eb95e08ffc` (vte 0.15.0).
 - Original crate archive SHA-256:
   `a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd`.
+- Merged upstream `master` through `80d98771184e0c159f47cd899e4ba15896d3bbd0`
+  (partial UTF-8 fix and `Parser::is_idle`, unreleased after 0.15.0).
 - Branch: `enzim`.
 - License: MIT OR Apache-2.0, including local modifications.
 
@@ -19,7 +21,8 @@ commits; repository metadata and this documentation are maintained separately.
    and the preceding-character state. Existing handlers need no new methods.
 3. Format unhandled OSC diagnostics only when debug logging is enabled.
 
-Regression tests compare whole-buffer and bytewise string parsing, and verify
+Regression tests compare whole-buffer and bytewise string parsing, check
+that text split at any byte boundary parses as it does whole, and verify
 ASCII/non-ASCII repetition counts across run boundaries. Existing upstream tests
 remain available. The repetition test uses APIs compatible with the upstream
 Rust floor rather than introducing `repeat_n`.
