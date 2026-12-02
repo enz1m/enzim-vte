@@ -507,8 +507,7 @@ pub trait Handler {
     /// A character to be displayed.
     fn input(&mut self, _c: char) {}
 
-    /// enzimOS: a run of printable ASCII, as many [`Self::input`] calls
-    /// would take it; an implementation may write it at once.
+    /// Writes a run of printable ASCII, defaulting to one [`Self::input`] call per byte.
     fn input_ascii(&mut self, text: &str) {
         for c in text.chars() {
             self.input(c);
@@ -1348,8 +1347,6 @@ where
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
         fn unhandled(params: &[&[u8]]) {
-            // enzimOS: the text is only for a debug log; building it for
-            // every unhandled OSC cost a fifth of the time spent on long ones.
             if !log::log_enabled!(log::Level::Debug) {
                 return;
             }
@@ -1588,8 +1585,6 @@ where
                 if let Some(c) = self.state.preceding_char {
                     let count = usize::from(next_param_or(1));
                     if c.is_ascii() && !c.is_ascii_control() && count >= 8 {
-                        // enzimOS: a repeated printable ASCII character goes
-                        // as runs, as printed text does.
                         let run = [c as u8; 256];
                         let mut left = count;
                         while left > 0 {
@@ -2089,7 +2084,6 @@ mod tests {
         reset_colors: Vec<usize>,
     }
 
-    /// Records printed text, whichever input method carries it.
     #[derive(Default)]
     struct TextHandler {
         text: String,
@@ -2101,9 +2095,6 @@ mod tests {
         }
     }
 
-    /// enzimOS: a repeated character (REP) prints it as many times as asked,
-    /// in runs or one at a time. Sabotage: count one run byte short; long
-    /// repeats then print too few.
     #[test]
     fn repeated_characters_print_their_count() {
         for (preceding, count) in

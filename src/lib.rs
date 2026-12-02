@@ -182,12 +182,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         i
     }
 
-    /// enzimOS: the bytes of an OSC or SOS/PM/APC payload that change
-    /// nothing but the payload, taken in one step rather than one call each:
-    /// an OSC keeps them (anything from 0x20 up but its `;` separator), a
-    /// SOS/PM/APC string drops everything up to CAN, SUB or ESC. Returns how
-    /// many bytes were taken; the byte after them goes through
-    /// [`Self::change_state`].
+    // Leave separators and control bytes for the state machine to handle.
     #[inline]
     fn advance_string_run(&mut self, bytes: &[u8]) -> usize {
         match self.state {
@@ -792,8 +787,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         let bytes = text.as_bytes();
         let mut start = 0;
         while start < bytes.len() {
-            // A run of printable ASCII goes at once (a short one costs more
-            // so than character by character); anything else as before.
+            // Batching short runs costs more than printing them per character.
             let run = bytes[start..]
                 .iter()
                 .position(|b| !(0x20..=0x7E).contains(b))
@@ -852,8 +846,7 @@ pub trait Perform {
     /// Draw a character to the screen and update states.
     fn print(&mut self, _c: char) {}
 
-    /// enzimOS: draw a run of printable ASCII (0x20..=0x7E), as many
-    /// [`Self::print`] calls would; an implementation may write it at once.
+    /// Draws printable ASCII (0x20–0x7E), defaulting to one [`Self::print`] call per byte.
     fn print_ascii(&mut self, text: &str) {
         for c in text.chars() {
             self.print(c);
@@ -997,8 +990,6 @@ mod tests {
         }
     }
 
-    /// enzimOS: payload runs taken in one step dispatch exactly what single
-    /// bytes do, OSC parameters and string cancels included.
     #[test]
     fn string_runs_parse_as_single_bytes_do() {
         let pieces: [&[u8]; 12] = [

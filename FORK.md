@@ -24,8 +24,7 @@ commits; repository metadata and this documentation are maintained separately.
 Regression tests compare whole-buffer and bytewise string parsing, check
 that text split at any byte boundary parses as it does whole, and verify
 ASCII/non-ASCII repetition counts across run boundaries. Existing upstream tests
-remain available. The repetition test uses APIs compatible with the upstream
-Rust floor rather than introducing `repeat_n`.
+remain available.
 
 ## Maintenance
 
